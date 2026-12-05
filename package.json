@@ -1,0 +1,8 @@
+{
+  "name": "astralstats",
+  "version": "1.0.0",
+  "description": "Site communautaire non officiel pour l'API AstralRealms, par letass",
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "engines": { "node": ">=18" }
+}
