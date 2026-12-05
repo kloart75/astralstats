@@ -25,7 +25,7 @@
       radial-gradient(1.5px 1.5px at 220px 150px,#fff,transparent),radial-gradient(1px 1px at 80px 190px,#b9c0ff,transparent);
     background-size:260px 230px; }
   a { color:var(--acc2); }
-  .wrap { position:relative; max-width:1120px; margin:0 auto; padding:0 20px; }
+  .wrap { position:relative; max-width:1400px; margin:0 auto; padding:0 20px; }
 
   .notice { background:linear-gradient(90deg,rgba(255,122,184,.16),rgba(139,123,255,.16)); border-bottom:1px solid var(--line);
     text-align:center; font-size:13px; padding:7px 12px; color:#dcd8ff; }
@@ -82,6 +82,21 @@
   svg.chart { width:100%; height:220px; background:rgba(8,10,26,.5); border-radius:12px; border:1px solid var(--line); }
   .live { width:9px; height:9px; border-radius:50%; background:var(--ok); box-shadow:0 0 0 0 rgba(76,211,160,.7); animation:pulse 2s infinite; display:inline-block; }
   @keyframes pulse { 70% { box-shadow:0 0 0 10px rgba(76,211,160,0); } 100% { box-shadow:0 0 0 0 rgba(76,211,160,0); } }
+
+  /* affichage adaptatif des données */
+  .card { min-width:0; }
+  .tw { overflow-x:auto; max-width:100%; border:1px solid var(--line); border-radius:12px; margin:2px 0; }
+  .tw table { margin:0; }
+  td { word-break:break-word; overflow-wrap:anywhere; max-width:380px; }
+  td.n, td .num { white-space:nowrap; }
+  .kv { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; }
+  .kv > div { background:rgba(8,10,26,.5); border:1px solid var(--line); border-radius:12px; padding:10px 14px; min-width:0; overflow-wrap:anywhere; }
+  .kv > div.wide { grid-column:1/-1; }
+  .kv small { display:block; color:var(--mut); font-size:11px; text-transform:uppercase; letter-spacing:.7px; margin-bottom:2px; }
+  details.dt { font-size:13px; } details.dt summary { cursor:pointer; color:var(--acc2); }
+  details.dt[open] { min-width:240px; }
+  dl { grid-template-columns:max-content minmax(0,1fr); }
+  .chip { display:inline-block; background:rgba(139,123,255,.15); border:1px solid var(--line); border-radius:99px; padding:0 9px; margin:1px 3px 1px 0; font-size:12.5px; }
 
   /* pages légales */
   .legal { display:grid; grid-template-columns:210px 1fr; gap:20px; }
@@ -275,25 +290,49 @@ async function get(url) {
 const api = (p) => get("/api" + p);
 const showErr = (el, e) => { el.innerHTML = `<span class="err">Erreur : ${esc(e.message)}${e.data?.retryAfter ? ` (réessayez dans ${e.data.retryAfter} s)` : ""}</span>`; };
 
-function gen(v, key = "") {
+const human = (k) => { const s = String(k).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase(); return s.charAt(0).toUpperCase() + s.slice(1); };
+const fdur = (ms) => {
+  let s = Math.floor(ms / 1000); const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600; const m = Math.floor(s / 60);
+  return [d && d + " j", (d || h) && h + " h", m + " min"].filter(Boolean).join(" ");
+};
+const TIME_KEY = /(login|seen|at|date|time|stamp|since|until|expires|created|updated|joined|founded)/i;
+const DUR_KEY = /(Ms|Millis)$|[Dd]uration|[Pp]laytime/;
+function gen(v, key = "", depth = 0) {
   if (v === null || v === undefined) return '<span class="nil">—</span>';
   if (typeof v === "string") {
     if (UUID_RE.test(v)) return `<span class="uuid" data-uuid="${v}" title="${v}">${v.slice(0, 8)}…</span>`;
     return /^https?:\/\//.test(v) ? `<a href="${esc(v)}" target="_blank" rel="noopener noreferrer">${esc(v)}</a>` : esc(v);
   }
-  if (typeof v === "number") return /(At|time|date|since|until|expires)/i.test(key) && v > 1e11 ? fdate(v) : nf.format(v);
+  if (typeof v === "number") {
+    if (DUR_KEY.test(key) && v >= 0) return fdur(v);
+    if (v > 1e11 && TIME_KEY.test(key)) return fdate(v);
+    return `<span class="num">${nf.format(v)}</span>`;
+  }
   if (typeof v === "boolean") return v ? "oui" : "non";
   if (Array.isArray(v)) {
     if (!v.length) return '<span class="nil">aucun</span>';
     if (v.every((x) => x && typeof x === "object" && !Array.isArray(x))) return table(v);
-    return v.map((x) => gen(x, key)).join(", ");
+    const chips = v.map((x) => `<span class="chip">${gen(x, key, depth + 1)}</span>`).join("");
+    return depth >= 2 && v.length > 3 ? `<details class="dt"><summary>${v.length} éléments</summary>${chips}</details>` : chips;
   }
-  return `<dl>${Object.entries(v).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${gen(x, k)}</dd>`).join("")}</dl>`;
+  const entries = Object.entries(v);
+  if (!entries.length) return '<span class="nil">aucun</span>';
+  if (depth === 0) {
+    return `<div class="kv">${entries.map(([k, x]) => `<div class="${x && typeof x === "object" && JSON.stringify(x).length > 60 ? "wide" : ""}"><small>${esc(human(k))}</small><div>${gen(x, k, 1)}</div></div>`).join("")}</div>`;
+  }
+  const dl = `<dl>${entries.map(([k, x]) => `<dt>${esc(human(k))}</dt><dd>${gen(x, k, depth + 1)}</dd>`).join("")}</dl>`;
+  return depth >= 2 ? `<details class="dt"><summary>détails</summary>${dl}</details>` : dl;
 }
 function table(rows, max = 10) {
   const cols = [...new Set(rows.slice(0, 50).flatMap((r) => Object.keys(r)))].slice(0, max);
-  return `<table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows
-    .map((r) => `<tr>${cols.map((c) => `<td class="${typeof r[c] === "number" ? "n" : ""}">${gen(r[c], c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const listing = cols.includes("itemKey"); // les "id" d'annonces ne sont pas des joueurs
+  return `<div class="tw"><table><thead><tr>${cols.map((c) => `<th>${esc(human(c))}</th>`).join("")}</tr></thead><tbody>${rows
+    .map((r) => `<tr>${cols.map((c) => {
+      const v = r[c];
+      const cell = listing && c === "id" && typeof v === "string" ? `<span class="uuid" title="${esc(v)}">${esc(v.slice(0, 8))}…</span>` : gen(v, c, 2);
+      return `<td class="${typeof v === "number" ? "n" : ""}">${cell}</td>`;
+    }).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 function firstArray(d) { return Array.isArray(d) ? d : Object.values(d ?? {}).find(Array.isArray) ?? []; }
 
