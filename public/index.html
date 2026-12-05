@@ -187,6 +187,7 @@
     <div class="card">
       <h2>🧪 Explorateur</h2>
       <p class="mut">Appelez n'importe quel endpoint en lecture (sans le préfixe <code>/v1</code>), ex. <code>/leaderboards</code>.</p>
+      <p class="mut" id="x-left">Limité à 20 requêtes par heure et par visiteur (3 000 par jour pour l'ensemble du site).</p>
       <form class="row" id="xform"><input id="x-path" style="flex:1;min-width:260px" value="/astralcore/network"><button class="btn">GET</button></form>
       <pre id="x-out">—</pre>
     </div>
@@ -215,11 +216,12 @@
           <p><b>3. Utilisation autorisée.</b> Le site est mis à disposition gratuitement pour un usage personnel et communautaire. Il est interdit :</p>
           <ul>
             <li>d'automatiser des requêtes en masse (scraping, robots) ou de tenter de contourner les limites de débit ;</li>
+            <li>de dépasser les limites de l'explorateur : 20 requêtes par heure et par visiteur, et 3 000 requêtes par jour pour l'ensemble des visiteurs ;</li>
             <li>de tenter de récupérer la clé d'API, de perturber le service ou d'en compromettre la sécurité ;</li>
             <li>d'utiliser les données pour harceler, identifier ou nuire à un joueur ;</li>
             <li>de présenter ce site comme officiel ou d'usurper l'identité d'AstralRealms ou de son staff.</li>
           </ul>
-          <p><b>4. Disponibilité.</b> Le service est fourni « en l'état », sans garantie de disponibilité. Il peut être interrompu, modifié ou supprimé à tout moment, notamment si la clé d'API est suspendue ou révoquée, ou si les règles de l'API changent.</p>
+          <p><b>4. Disponibilité.</b> Pour préserver le quota de l'API, le site est limité à 4 000 requêtes par jour, tous visiteurs confondus : une fois ce plafond atteint, les données ne s'affichent plus jusqu'au lendemain (minuit UTC). Le service est fourni « en l'état », sans garantie de disponibilité. Il peut être interrompu, modifié ou supprimé à tout moment, notamment si la clé d'API est suspendue ou révoquée, ou si les règles de l'API changent.</p>
           <p><b>5. Exactitude des données.</b> Les informations ne sont pas en temps réel : elles sont mises en cache de quelques secondes à quelques minutes et peuvent contenir des erreurs ou être masquées selon la configuration du serveur de jeu. Elles n'ont aucune valeur contractuelle.</p>
           <p><b>6. Propriété intellectuelle.</b> Les données de jeu, noms, textures et marques appartiennent à leurs propriétaires respectifs. Le code et le design de ce site sont l'œuvre de letass.</p>
           <p><b>7. Suspension.</b> L'accès peut être limité ou bloqué en cas d'abus, sans préavis.</p>
@@ -237,8 +239,8 @@
 
           <h2 id="l-ment">🏷️ Mentions légales</h2>
           <p><b>Éditeur :</b> letass, particulier, projet non commercial.<br>
-          <b>Contact :</b> <i>Discord : letassss</i><br>
-          <b>Hébergeur :</b> <i>RENDER</i></p>
+          <b>Contact :</b> <i>[à compléter : e-mail ou pseudo Discord de letass]</i><br>
+          <b>Hébergeur :</b> <i>[à compléter]</i></p>
           <p>Ce site est un projet amateur, sans but lucratif, sans publicité.</p>
 
           <h2 id="l-resp">🛡️ Limitation de responsabilité</h2>
@@ -288,7 +290,12 @@ async function get(url) {
   return data;
 }
 const api = (p) => get("/api" + p);
-const showErr = (el, e) => { el.innerHTML = `<span class="err">Erreur : ${esc(e.message)}${e.data?.retryAfter ? ` (réessayez dans ${e.data.retryAfter} s)` : ""}</span>`; };
+const ERR_FR = {
+  site_daily_limit: "Limite quotidienne du site atteinte (4 000 requêtes pour l'ensemble des visiteurs). Revenez demain.",
+  rate_limited: "Trop de requêtes, patientez un instant.",
+  unknown_player: "Joueur inconnu.",
+};
+const showErr = (el, e) => { el.innerHTML = `<span class="err">${esc(ERR_FR[e.message] ?? "Erreur : " + e.message)}${e.data?.retryAfter && e.message === "rate_limited" ? ` (réessayez dans ${e.data.retryAfter} s)` : ""}</span>`; };
 
 const human = (k) => { const s = String(k).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase(); return s.charAt(0).toUpperCase() + s.slice(1); };
 const fdur = (ms) => {
@@ -566,15 +573,36 @@ $("#xform").onsubmit = async (e) => {
   let p = $("#x-path").value.trim().replace(/^\/v1/, "");
   if (!p.startsWith("/")) p = "/" + p;
   $("#x-out").textContent = "Chargement…";
-  try { $("#x-out").textContent = JSON.stringify(await api(p), null, 2); }
-  catch (er) { $("#x-out").textContent = "Erreur : " + er.message + (er.data ? "\n" + JSON.stringify(er.data) : ""); }
+  try {
+    const r = await fetch("/explore" + p);
+    const d = await r.json().catch(() => ({}));
+    const left = r.headers.get("X-Explorer-Remaining");
+    if (left !== null) $("#x-left").textContent = `Il vous reste ${left} requête(s) sur 20 pour cette heure.`;
+    if (d.error === "explorer_hourly_limit") {
+      $("#x-left").textContent = "Limite atteinte : 20 requêtes par heure.";
+      $("#x-out").textContent = `Limite atteinte (20 requêtes par heure). Réessayez dans ${Math.ceil(d.retryAfter / 60)} min.`;
+    } else if (d.error === "site_daily_limit") {
+      $("#x-left").textContent = "Limite quotidienne du site atteinte.";
+      $("#x-out").textContent = ERR_FR.site_daily_limit;
+    } else if (d.error === "explorer_daily_limit") {
+      $("#x-left").textContent = "Limite globale du jour atteinte.";
+      $("#x-out").textContent = "L'explorateur a atteint sa limite globale pour aujourd'hui. Revenez demain.";
+    } else if (!r.ok) {
+      $("#x-out").textContent = "Erreur : " + (d.error ?? "HTTP " + r.status);
+    } else {
+      $("#x-out").textContent = JSON.stringify(d, null, 2);
+    }
+  } catch (er) { $("#x-out").textContent = "Erreur : " + er.message; }
 };
 
 // ---------- Quota
 async function quota() {
   try {
     const q = await get("/site/quota");
-    $("#quota").textContent = q.limit ? `Quota API : ${q.limit.replace(/"/g, "")}` : "Quota : —";
+    const parts = [];
+    if (q.site) parts.push(`Requêtes du site aujourd'hui : ${nf.format(q.site.used)} / ${nf.format(q.site.limit)}`);
+    if (q.limit) parts.push(`Quota API : ${q.limit.replace(/"/g, "")}`);
+    $("#quota").textContent = parts.join(" · ") || "Quota : —";
   } catch {}
 }
 setInterval(quota, 20000); setTimeout(quota, 2000);
