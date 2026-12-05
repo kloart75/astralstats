@@ -163,6 +163,70 @@ setInterval(() => {
   for (const [ip, h] of hits) if (now > h.reset) hits.delete(ip);
 }, 60_000).unref();
 
+// ------------------------------------------------------------ explorateur : limites
+const EXPLORER_PER_HOUR = Number(process.env.EXPLORER_PER_HOUR ?? 20); // par visiteur
+const EXPLORER_PER_DAY = Number(process.env.EXPLORER_PER_DAY ?? 3000); // global, tous visiteurs
+const explorerIp = new Map(); // ip -> { count, reset }
+let explorerDay = { key: "", count: 0 };
+
+function explorerCheck(ip) {
+  const now = Date.now();
+  const dayKey = new Date(now).toISOString().slice(0, 10); // jour UTC, comme le quota de l'API
+  if (explorerDay.key !== dayKey) explorerDay = { key: dayKey, count: 0 };
+  if (explorerDay.count >= EXPLORER_PER_DAY) {
+    return { ok: false, reason: "explorer_daily_limit", retryAfter: Math.ceil((Date.parse(dayKey) + 86_400_000 - now) / 1000) };
+  }
+  let h = explorerIp.get(ip);
+  if (!h || now > h.reset) {
+    h = { count: 0, reset: now + 3_600_000 };
+    explorerIp.set(ip, h);
+  }
+  if (h.count >= EXPLORER_PER_HOUR) {
+    return { ok: false, reason: "explorer_hourly_limit", retryAfter: Math.ceil((h.reset - now) / 1000) };
+  }
+  h.count++;
+  explorerDay.count++;
+  return { ok: true, remaining: EXPLORER_PER_HOUR - h.count, reset: Math.ceil((h.reset - now) / 1000) };
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, h] of explorerIp) if (now > h.reset) explorerIp.delete(ip);
+}, 60_000).unref();
+
+// ------------------------------------------------------------ plafond global du site
+const SITE_PER_DAY = Number(process.env.SITE_PER_DAY ?? 4000); // tous visiteurs confondus
+let siteDay = { key: "", count: 0 };
+function siteRoll() {
+  const key = new Date().toISOString().slice(0, 10); // jour UTC
+  if (siteDay.key !== key) siteDay = { key, count: 0 };
+}
+/** 0 si le site peut encore répondre, sinon le nombre de secondes jusqu'à minuit UTC. */
+function siteFull() {
+  siteRoll();
+  return siteDay.count >= SITE_PER_DAY ? Math.ceil((Date.parse(siteDay.key) + 86_400_000 - Date.now()) / 1000) : 0;
+}
+const siteUsage = () => (siteRoll(), { used: siteDay.count, limit: SITE_PER_DAY });
+const hit = () => { siteDay.count++; };
+
+// Seuls ces chemins sont accessibles via /api (utilisés par les pages du site).
+// Tout le reste passe par /explore, donc par les limites ci-dessus.
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const SITE_PATHS = [
+  /^\/astralcore\/network$/,
+  /^\/astralcore\/players\/by-name\/[^/]+$/,
+  new RegExp(`^/astralcore/players/${UUID}(/textures)?$`, "i"),
+  /^\/auctionhouse\/(sales|prices|categories)$/,
+  /^\/auctionhouse\/prices\/[^/]+\/history$/,
+  new RegExp(`^/auctionhouse/players/${UUID}/listings$`, "i"),
+  /^\/leaderboards$/,
+  /^\/leaderboards\/[^/]+$/,
+  new RegExp(`^/leaderboards/players/${UUID}$`, "i"),
+  new RegExp(`^/towns/players/${UUID}$`, "i"),
+  /^\/towns\/empires$/,
+  /^\/towns\/empires\/[^/]+$/,
+  /^\/towns\/[^/]+$/,
+];
+
 // ------------------------------------------------------------ HTTP
 const SAFE_PATH = /^\/(astralcore|auctionhouse|leaderboards|towns)(\/[A-Za-z0-9_.:%\-]+)*$/;
 
@@ -183,19 +247,40 @@ http
 
       if (req.method !== "GET") return send(res, json(405, { error: "method_not_allowed" }));
 
-      if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/site/")) {
+      if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/site/") || url.pathname.startsWith("/explore/")) {
         if (!ipAllowed(ip)) return send(res, json(429, { error: "rate_limited", retryAfter: 60 }), { "Retry-After": "60" });
 
-        if (url.pathname === "/site/quota") return send(res, json(200, lastRate ?? {}));
-        if (url.pathname === "/site/lowest") return send(res, await lowest());
-        if (url.pathname === "/site/towns") return send(res, await townsDump());
+        if (url.pathname === "/site/quota") return send(res, json(200, { ...(lastRate ?? {}), site: siteUsage() }));
+
+        // Plafond global : SITE_PER_DAY requêtes par jour pour tous les visiteurs
+        const full = siteFull();
+        if (full) return send(res, json(429, { error: "site_daily_limit", retryAfter: full }), { "Retry-After": String(full) });
+
+        if (url.pathname === "/site/lowest") { hit(); return send(res, await lowest()); }
+        if (url.pathname === "/site/towns") { hit(); return send(res, await townsDump()); }
         if (url.pathname === "/site/names") {
+          hit();
           return send(res, await resolveNames((url.searchParams.get("uuids") ?? "").split(",").filter(Boolean)));
+        }
+        if (url.pathname.startsWith("/explore/")) {
+          const p = url.pathname.slice(8);
+          if (!SAFE_PATH.test(p) || /\/(dump|snapshots)(\/|$)/.test(p)) return send(res, json(404, { error: "not_found" }));
+          const c = explorerCheck(ip);
+          if (!c.ok) {
+            return send(res, json(429, { error: c.reason, retryAfter: c.retryAfter }), { "Retry-After": String(c.retryAfter) });
+          }
+          hit();
+          const out = await upstream("/v1" + p + url.search);
+          return send(res, out, {
+            "Cache-Control": "no-store",
+            "X-Explorer-Remaining": String(c.remaining),
+            "X-Explorer-Reset": String(c.reset),
+          });
         }
         if (url.pathname.startsWith("/api/")) {
           const p = url.pathname.slice(4);
-          // Les listes complètes passent par /site/* (snapshots), jamais par le proxy
-          if (!SAFE_PATH.test(p) || /\/(dump|snapshots)(\/|$)/.test(p)) return send(res, json(404, { error: "not_found" }));
+          if (!SITE_PATHS.some((r) => r.test(p)) || /\/(dump|snapshots)(\/|$)/.test(p)) return send(res, json(404, { error: "not_found" }));
+          hit();
           return send(res, await upstream("/v1" + p + url.search));
         }
         return send(res, json(404, { error: "not_found" }));
