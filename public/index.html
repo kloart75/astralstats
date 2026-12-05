@@ -98,6 +98,9 @@
   dl { grid-template-columns:max-content minmax(0,1fr); }
   .chip { display:inline-block; background:rgba(139,123,255,.15); border:1px solid var(--line); border-radius:99px; padding:0 9px; margin:1px 3px 1px 0; font-size:12.5px; }
 
+  .mapframe { display:block; width:100%; height:max(560px,calc(100vh - 270px)); border:1px solid var(--line); border-radius:14px; background:#05060f; }
+  .map-note { margin:12px 0 0; font-size:13px; }
+
   /* pages légales */
   .legal { display:grid; grid-template-columns:210px 1fr; gap:20px; }
   .legal aside { position:sticky; top:84px; align-self:start; display:flex; flex-direction:column; gap:4px; }
@@ -183,6 +186,18 @@
     <div class="card"><h2>👑 Empires</h2><div id="e-out">Chargement…</div><div id="e-detail"></div></div>
   </section>
 
+  <section id="map">
+    <div class="card">
+      <h2>🗺️ Carte du monde</h2>
+      <div class="row">
+        <a href="https://maps.astralrealms.fr/" target="_blank" rel="noopener noreferrer"><button type="button" class="btn">Ouvrir dans un nouvel onglet ↗</button></a>
+        <button type="button" class="sm" id="map-full">Plein écran</button>
+      </div>
+      <iframe id="map-frame" class="mapframe" title="Carte AstralRealms" allow="fullscreen" referrerpolicy="no-referrer" loading="lazy"></iframe>
+      <p class="mut map-note">Carte interactive fournie par <a href="https://maps.astralrealms.fr/" target="_blank" rel="noopener noreferrer">maps.astralrealms.fr</a> (service d'AstralRealms) et simplement affichée ici. Si elle reste vide, ouvrez-la dans un nouvel onglet.</p>
+    </div>
+  </section>
+
   <section id="explorer">
     <div class="card">
       <h2>🧪 Explorateur</h2>
@@ -206,7 +221,7 @@
         <article>
           <h2 id="l-disc">⚠️ Avertissement : projet non officiel</h2>
           <div class="callout"><b>Ce site n'est pas un site officiel d'AstralRealms.</b> Il s'agit d'un projet communautaire indépendant, réalisé par <b>letass</b>. Il n'est ni édité, ni validé, ni sponsorisé par l'équipe d'AstralRealms.</div>
-          <p>Les données affichées proviennent de l'API publique d'AstralRealms, utilisée avec une clé délivrée par le staff du réseau. « AstralRealms » et les éléments qui lui sont propres appartiennent à leurs propriétaires respectifs.</p>
+          <p>Les données affichées proviennent de l'API publique d'AstralRealms, utilisée avec une clé délivrée par le staff du réseau. La page « Carte » affiche la carte interactive du réseau (maps.astralrealms.fr), qui appartient à AstralRealms : ce site ne fait que l'intégrer. « AstralRealms » et les éléments qui lui sont propres appartiennent à leurs propriétaires respectifs.</p>
           <p>« Minecraft » est une marque de Mojang Studios / Microsoft. Ce site n'est affilié ni à Mojang, ni à Microsoft.</p>
 
           <h2 id="l-cgu">📜 Conditions d'utilisation</h2>
@@ -262,7 +277,7 @@
     </div>
     <div>
       <h4>Explorer</h4>
-      <a data-go="network">Réseau</a><a data-go="auction">Hôtel des ventes</a><a data-go="boards">Classements</a><a data-go="towns">Villes &amp; empires</a>
+      <a data-go="network">Réseau</a><a data-go="auction">Hôtel des ventes</a><a data-go="boards">Classements</a><a data-go="towns">Villes &amp; empires</a><a data-go="map">Carte</a>
     </div>
     <div>
       <h4>Informations</h4>
@@ -360,7 +375,7 @@ function filterRows(box, q) {
 }
 
 // ---------- navigation
-const TABS = [["network","Réseau"],["players","Joueurs"],["auction","Hôtel des ventes"],["boards","Classements"],["towns","Villes & empires"],["explorer","Explorateur"],["legal","Conditions"]];
+const TABS = [["network","Réseau"],["players","Joueurs"],["auction","Hôtel des ventes"],["boards","Classements"],["towns","Villes & empires"],["map","Carte"],["explorer","Explorateur"],["legal","Conditions"]];
 const loaders = {};
 $("#nav").innerHTML = TABS.map(([id, l]) => `<button data-t="${id}">${l}</button>`).join("");
 function openTab(id) {
@@ -566,6 +581,13 @@ $("#e-out").onclick = async (e) => {
   const out = $("#e-detail"); out.innerHTML = "Chargement…";
   try { put(out, `<h3>${esc(emp.name ?? "")}</h3>` + gen(await api("/towns/empires/" + encodeURIComponent(emp.id ?? emp.uuid)))); } catch (er) { showErr(out, er); }
 };
+
+// ---------- Carte
+loaders.map = () => {
+  const f = $("#map-frame");
+  if (!f.src) f.src = "https://maps.astralrealms.fr/";
+};
+$("#map-full").onclick = () => $("#map-frame").requestFullscreen?.().catch(() => {});
 
 // ---------- Explorateur
 $("#xform").onsubmit = async (e) => {
